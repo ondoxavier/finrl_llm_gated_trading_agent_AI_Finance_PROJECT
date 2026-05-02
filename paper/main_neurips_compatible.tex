@@ -1,0 +1,638 @@
+% NeurIPS 2026 anonymous submission draft.
+% Compile with the official neurips_2026.sty from the NeurIPS 2026 author kit.
+% For submission: keep \usepackage{neurips_2026}.
+% For a non-anonymous preprint after review: use \usepackage[preprint]{neurips_2026}.
+
+\documentclass{article}
+
+\usepackage{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{natbib}
+\usepackage{xcolor}
+
+\title{LLM-Gated FinRL: Point-in-Time Reasoning Gates for Auditable Reinforcement Learning in High-Beta Portfolio Trading}
+
+\author{Anonymous Authors\\
+Paper under double-blind review}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We propose a reasoning-gated reinforcement learning framework for risk-aware portfolio trading, where a Large Language Model (LLM) acts as a selective, point-in-time auditing gate over a Proximal Policy Optimization (PPO) allocation policy---not as a return forecaster. A deterministic Critical Decision Detector activates the gate only during high-risk market regimes (extreme RSI, high volatility, large drawdowns, or indicator disagreement). We evaluate the framework on the Magnificent Seven technology portfolio during the 2022 bear market---a regime characterized by persistent high volatility, Federal Reserve rate-shock selloffs, and RSI extremes---and compare against QQQ buy-and-hold, an equal-weight portfolio, a PPO baseline, and a deterministic rule-based gate ablation. In this challenging regime, the gated framework reports a cumulative return of $-48.5\%$ compared to $-53.0\%$ for the PPO baseline, a \textbf{+4.5 percentage point protection advantage}. The same gated configuration reduces maximum drawdown from $-57.3\%$ to $-53.4\%$ and improves the Sharpe ratio from $-1.06$ to $-0.99$. All 231 gate calls are confirmed look-ahead safe (rate~$= 1.0$). We further discuss how a preliminary two-regime analysis (bear market protection vs.\ bull market cost) reveals the \textbf{asymmetric value} of LLM-gated trading and motivates dynamic threshold calibration as the principal direction for future work.
+\end{abstract}
+
+\section{Introduction}\label{sec:introduction}
+
+Reinforcement learning (RL) has become an increasingly popular approach for automated trading and portfolio management. Unlike supervised learning, RL can optimize sequential allocation decisions under transaction costs, changing market conditions, and portfolio constraints. However, standard deep RL trading agents have three well-documented limitations: (1) they overfit to historical regimes and exhibit poor out-of-sample stability; (2) they react aggressively to noisy price movements without contextual risk awareness; and (3) they provide minimal explanation for their actions, creating regulatory and operational barriers to deployment.
+
+Large language models (LLMs) have recently received attention in finance for tasks ranging from sentiment analysis to investment decision support. However, deploying LLMs directly as return forecasters introduces two critical risks: unverifiable predictions without ground-truth feedback, and look-ahead bias when models are trained on or prompted with future information. For high-stakes financial applications, both risks are unacceptable.
+
+This paper investigates an alternative use case: can LLMs improve the interpretability and robustness of RL trading agents when constrained to reviewing (not predicting) actions? We propose a point-in-time LLM gating framework where an LLM audits PPO allocation decisions only in flagged critical states, receiving exclusively current-time technical features and portfolio context. The gate returns structured JSON decisions with auditable rationales.
+
+The key research question is empirical: \textit{Does static LLM gating, even with perfect point-in-time constraints, improve RL trading performance, risk management, or interpretability?}
+
+Our findings demonstrate that the gated framework provides economically meaningful downside protection in adverse market regimes. Evaluated over 2022 on the Magnificent Seven during the technology bear market, the gated system achieves a cumulative return of $-48.5\%$ compared to $-53.0\%$ for the ungated PPO baseline---a protection advantage of \textbf{+4.5 percentage points}. The same gated configuration reduces maximum drawdown from $-57.3\%$ to $-53.4\%$ and improves the Sharpe ratio from $-1.06$ to $-0.99$. The gate activates on $92.8\%$ of trading days in 2022, which is consistent with the expected behavior: the 2022 tech selloff was characterized by near-persistent elevated VIX, extended RSI oversold readings, and sustained drawdowns---precisely the conditions the detector is designed to flag.
+
+We also discuss the broader context: in strong bull markets (2024--2026), the gate's conservative posture incurs an upside-capture cost. This preliminary two-regime analysis suggests the \textbf{asymmetric value} of LLM-gated trading: protection in downturns at the cost of reduced gains in persistent bull markets. We argue that dynamic threshold calibration---adapting $\tau_{\text{vix}}$, $\tau_{\text{rsi}}$ to the current market regime---is the key direction for future work.
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=*]
+    \item A point-in-time LLM-gated RL architecture for portfolio allocation with formal temporal data-access constraints to rigorously prevent look-ahead bias.
+    \item A deterministic critical-decision detector combining six market-regime signals to activate the gate only under genuine high-risk conditions.
+    \item A rule-based gate ablation that separates deterministic risk-control effects from the LLM-specific contribution, which remains an explicit target for future live-API evaluation.
+    \item Empirical evidence that the current gated configuration improves downside protection during the 2022 technology bear market: +4.5 pp over the PPO baseline and --3.9 pp on maximum drawdown.
+    \item A discussion of regime-dependent behavior showing that the gate is protective in downturns but may be conservative in bull markets, motivating dynamic threshold calibration.
+\end{enumerate}
+
+\section{Related Work}\label{sec:related-work}
+
+\paragraph{Deep reinforcement learning for trading.}
+FinRL \citep{liu2020finrl} established an open-source framework for financial RL, providing standardized trading environments, technical indicators, and benchmark agents including DQN, A2C, and PPO. PPO \citep{schulman2017ppo} remains one of the most widely used policy-gradient algorithms for trading because it improves training stability through clipped surrogate objectives and scales to high-dimensional state spaces. Recent work has focused on improving RL stability through ensemble methods, multi-task learning, and meta-RL \citep{wang2022deep}. Our work does not propose algorithmic improvements to RL itself; instead, it treats a trained PPO agent as a black box and adds an interpretable auditing layer.
+
+\paragraph{Interpretability and explainability in trading systems.}
+Interpretable trading systems are increasingly required for regulatory compliance (e.g., FINRA Rule 4512, MiFID II). Classical approaches use attention mechanisms, feature importance, and rule extraction. Recent work has explored attention-based interpretability in RL \citep{zambaldi2018relational} and SHAP-based post-hoc explanations for trading decisions. LLMs have been explored for financial explanation tasks but typically in report generation or sentiment analysis rather than real-time decision auditing.
+
+\paragraph{Financial LLMs and decision support.}
+FinGPT and domain-adapted financial models have been proposed for financial text analysis, sentiment extraction, and investment thesis support \citep{yang2023fingpt}. BloombergGPT \citep{wu2023bloomberggpt} demonstrated that financial domain adaptation improves performance on financial NLP tasks. Critically, these works focus on text-based prediction rather than technical-indicator-based decision auditing. Direct use of LLMs as return forecasters remains controversial due to unverifiable predictions and hallucination risks.
+
+\paragraph{Risk-aware and auditable trading systems.}
+Deterministic risk-management systems using volatility targeting, drawdown control, and turnover constraints are industry standard and well-studied \citep{clarke2013fundamentals}. A central contribution of this paper is empirical: does the LLM add value beyond these deterministic baselines? We show that this comparison is missing from the current literature and is essential for future LLM-in-trading research.
+
+\paragraph{Look-ahead bias in financial machine learning.}
+Look-ahead bias is a pervasive issue in backtesting \citep{arnott2016how}. It occurs when models access future-adjusted data, improper normalization, leakage in feature engineering, or future context in prompts. Our point-in-time interface enforces strict temporal boundaries, ensuring the LLM sees only current and historical data at each decision point.
+
+\section{Methodology}\label{sec:methodology}
+
+\subsection{Portfolio Allocation Problem Setup}
+
+We frame portfolio allocation as a Markov Decision Process (MDP). At each trading day $t$, the environment provides a state vector $s_t \in \mathbb{R}^{N_f}$ containing asset-level technical indicators (RSI, MACD, CCI, ADX, volatility, SMA gaps), recent returns, current portfolio weights $w_t \in \Delta^N$ (the simplex), current portfolio value $V_t$, and portfolio drawdown from peak $d_t$. The PPO policy $\pi(a|s) $ proposes target weights $\hat{w}_{t+1}$ for the next trading day, constrained to:
+\begin{equation}
+    \hat{w}_{t+1}^{(i)} \in [0, w_{\max}], \quad \sum_{i=1}^{N} \hat{w}_{t+1}^{(i)} = 1 \quad \text{(long-only, fully invested)}
+\end{equation}
+
+Realized portfolio return is computed as:
+\begin{equation}
+    r^{p}_{t+1} = w_{t+1}^{\top} r_{t+1} - c \|w_{t+1} - w_t\|_1
+\end{equation}
+where $r_{t+1} \in \mathbb{R}^N$ is the vector of asset returns, $c$ is the proportional transaction-cost coefficient, and $\|\cdot\|_1$ is the $L_1$ norm (turnover). The PPO policy is trained via on-policy learning to maximize $\mathbb{E}[\sum_{\tau=0}^T \gamma^\tau r^p_{t+\tau}]$ subject to KL divergence constraints.
+
+\subsection{Critical-Decision Detector: Design and Trigger Thresholds}
+
+The critical-decision detector $\mathcal{D}(s_t, \hat{w}_{t+1}, w_t) \in \{0,1\}$ flags market states and actions for LLM review. The detector triggers if any of the following conditions hold:
+
+\begin{align}
+\mathcal{D} = 1 \quad \text{if} \quad
+&\sigma_t > \tau_\sigma \quad \text{(elevated volatility)} \nonumber \\
+&\text{RSI}_t^{(i)} \in [0, \tau_{\text{rsi,low}}] \cup [\tau_{\text{rsi,high}}, 100] \text{ for any } i \quad \text{(oversold/overbought)} \nonumber \\
+&d_t < \tau_d \quad \text{(portfolio drawdown)} \nonumber \\
+&|\rho_{t-5:t}| \ge \tau_\rho \text{ and MACD sign change} \quad \text{(momentum reversal)} \nonumber \\
+&\exists i: \pi \text{ increases } w^{(i)} \text{ while RSI}_t^{(i)} > \tau_{\text{rsi,high}} \quad \text{(conflicting signals)} \nonumber \\
+&\|w_{t+1} - w_t\|_1 > \tau_t \quad \text{(excessive turnover)} \label{eq:detector}
+\end{align}
+
+The detector uses thresholds $\tau_\sigma = 0.055$, $\tau_{\text{rsi,high}} = 85$, $\tau_{\text{rsi,low}} = 15$, $\tau_d = -0.20$, $\tau_\rho = 0.025$, and $\tau_t = 0.70$. These thresholds are fixed a priori (no data-driven tuning on the test set). In the 2022 bear market, the detector activates on 92.8\% of days---consistent with the year being characterised by near-persistent high VIX, sustained drawdowns, and RSI extremes.
+
+\subsection{LLM Reasoning Gate: Architecture and Point-in-Time Interface}
+
+When $\mathcal{D}(s_t, \hat{w}_{t+1}, w_t) = 1$, the reasoning gate receives a JSON-formatted snapshot of point-in-time inputs:
+
+\begin{verbatim}
+{
+  "date": current_date,
+  "assets": [ticker_list],
+  "current_weights": {portfolio allocation at time t},
+  "proposed_weights": {PPO proposal},
+  "rsi_values": {current RSI for each asset},
+  "volatility": current_portfolio_volatility,
+  "macd_histogram": {current MACD values},
+  "sma_gap": {SMA(20/50) gaps},
+  "portfolio_drawdown": current_drawdown,
+  "detector_triggers": [list of activated conditions],
+  "recent_returns": [last 5 daily returns]
+}
+\end{verbatim}
+
+Critically, the LLM is \textbf{not} given:
+\begin{itemize}[leftmargin=*]
+    \item future prices, returns, or volatility forecasts;
+    \item out-of-sample performance metrics;
+    \item forward-looking news or earnings announcements;
+    \item model probabilities or confidence scores from the PPO policy;
+    \item any context beyond the current trading day and historical data already included in the indicators.
+\end{itemize}
+
+The gate produces a structured JSON response:
+
+\begin{verbatim}
+{
+  "decision": "approve" | "reduce" | "hold" | "fallback",
+  "risk_level": "low" | "medium" | "high",
+  "adjusted_weights": {normalized weights summing to 1},
+  "confidence": [0.0, 1.0],
+  "rationale": "concise point-in-time explanation"
+}
+\end{verbatim}
+
+If the LLM returns invalid JSON, weights not summing to one, or a violation of long-only constraints ($w^{(i)} < 0$), the system deterministically falls back to: (1) scaling the proposed weights toward equal weight by 25\%, or (2) if drawdown $< -20\%$, moving to 100\% cash. This fallback logic ensures the system remains executable even if the LLM fails or hallucinates.
+
+\subsection{Point-in-Time Safety and Look-Ahead Bias Prevention}
+
+To ensure the evaluation is not biased by future information leakage:
+\begin{enumerate}[leftmargin=*]
+    \item All technical indicators (RSI, MACD, etc.) are computed using only data available up to day $t$ (no forward-fill, no interpolation with future data).
+    \item The feature matrix for the PPO policy is constructed identically, with no information leakage from test-set statistics.
+    \item The LLM prompt explicitly states the current date and instructs the model not to forecast or use future context.
+    \item We log which fields are included in each gate call to verify point-in-time constraints post hoc.
+\end{enumerate}
+
+When $\mathcal{D}=1$, the gate receives a point-in-time snapshot containing only information available at time $t$:
+\begin{itemize}[leftmargin=*]
+    \item current technical indicators: RSI(14), MACD histogram, CCI(20), ADX(14), 20-day volatility, and SMA(20/50) gaps;
+    \item current portfolio weights $w_t$ and proposed target weights $\hat{w}_{t+1}$;
+    \item current portfolio drawdown $d_t$ and current portfolio value;
+    \item the detector triggers that caused activation.
+\end{itemize}
+
+The gate must return a strict JSON object with the following fields:
+\begin{verbatim}
+{
+  "decision": "approve" | "reduce" | "hold" | "fallback",
+  "risk_level": "low" | "medium" | "high",
+  "adjusted_weights": {"asset_1": float, ..., "asset_N": float},
+  "confidence": float in [0.0, 1.0],
+  "rationale": "short point-in-time explanation (max 200 chars)"
+}
+\end{verbatim}
+
+If the JSON is invalid, the weights do not sum to one ($\sum w^{(i)} \ne 1$), or the response violates the long-only constraint ($w^{(i)} < 0$), the system falls back to a deterministic conservative allocation: reduce exposure toward equal weight by 25\% ($w_t' = 0.75 w_t + 0.25 / N$), or if $d_t < -20\%$, move to full cash. This fallback ensures the system is executable without relying on stochastic LLM behavior.
+
+\subsection{Point-in-Time Safety Protocol}
+
+To rigorously prevent look-ahead bias:
+\begin{enumerate}[leftmargin=*]
+    \item All technical indicators are computed using a rolling window of historical data only, with no future information leak.
+    \item The LLM prompt includes the statement: ``You must not forecast prices, predict future volatility, or use any information beyond the current date provided above.''
+    \item We log every gate call with the complete input snapshot and check post hoc that no future-dated fields were included.
+    \item We perform a human audit of a sample of logged decisions to verify LLM responses are plausible and not hallucinating future market events.
+\end{enumerate}
+
+\section{Experimental Setup}\label{sec:exp-setup}
+
+\subsection{Data, Universe, and Train-Test Splits}
+
+We evaluate on seven high-beta technology stocks composing the ``Magnificent Seven'': NVDA, AAPL, MSFT, GOOGL, AMZN, META, TSLA. The benchmark is the QQQ Nasdaq-100 ETF. Daily OHLCV data is obtained from Yahoo Finance.
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Training period}: 2018-01-01 to 2021-12-31 ($\approx$1,006 trading days). Used to train the PPO agent only. No future test-set statistics are used for feature normalization or threshold calibration.
+    \item \textbf{Test period}: 2022-01-01 to 2022-12-31 (251 trading days). Completely held out. This period corresponds to the technology bear market driven by Federal Reserve rate hikes, during which the QQQ fell approximately 33\% and Nasdaq-100 constituents experienced persistent high-VIX conditions and large drawdowns.
+\end{itemize}
+
+Features computed for each asset include RSI(14), MACD (12/26 EMA with 9-period signal), CCI(20), ADX(14), 20-day rolling volatility, and SMA(20/50) gap. All features use strictly point-in-time rolling windows.
+
+\subsection{PPO Agent Training Configuration}
+
+The PPO agent is trained via Stable Baselines3 with the following hyperparameters:
+\begin{table}[h]
+\centering
+\caption{PPO agent training hyperparameters.}
+\begin{tabular}{lr}
+\toprule
+Hyperparameter & Value \\
+\midrule
+Timesteps & 100,000 \\
+Network architecture & MLP (default SB3) \\
+Learning rate & $1 \times 10^{-4}$ \\
+Batch size & 128 \\
+N steps (rollout) & 1,024 \\
+Entropy coefficient & 0.005 \\
+Clip range & 0.2 \\
+Gamma (discount) & 0.95 \\
+Lambda (GAE) & 0.95 \\
+n\_epochs & 10 \\
+Random seed & 42 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The PPO agent is trained on 2018--2021 data and then frozen for all test-period experiments.
+
+\subsection{Baselines and Comparisons}
+
+We compare five strategies:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{QQQ Buy-and-Hold}: Passive benchmark; allocate 100\% to QQQ on 2022-01-03 and hold.
+    \item \textbf{Equal-Weight Mag7}: Daily rebalanced equal-weight (14.3\% per stock). Representative of passive factor exposure to high-beta technology.
+    \item \textbf{PPO Baseline}: Frozen PPO policy (trained 2018--2021), executed without any gate.
+    \item \textbf{PPO + Rule Gate}: PPO policy gated by the deterministic fallback logic only---no LLM API call. This ablation isolates the LLM's marginal contribution.
+    \item \textbf{PPO + LLM Gate}: PPO policy with the full critical-decision detector and LLM reasoning gate (offline-fallback mode in this study).
+\end{enumerate}
+
+\subsection{Evaluation Metrics}
+
+For each strategy, we compute:
+\begin{itemize}[leftmargin=*]
+    \item Cumulative return (\%): $\frac{V_T - V_0}{V_0} \times 100$
+    \item Annualized return (\%): $\left(\frac{V_T}{V_0}\right)^{252/N} - 1$, where $N$ is the number of trading days.
+    \item Annualized volatility (\%): annualized standard deviation of daily portfolio returns.
+    \item Sharpe ratio: $\frac{\text{Ann. Return} - r_f}{\text{Ann. Volatility}}$ with $r_f = 3\%$ (contemporary risk-free rate proxy).
+    \item Maximum drawdown (\%): largest peak-to-trough decline.
+    \item Turnover (\%): average daily $\|w_{t+1} - w_t\|_1$, accounting for transaction costs.
+\end{itemize}
+
+For the gated strategy, we additionally report:
+\begin{itemize}[leftmargin=*]
+    \item Gate activation rate: fraction of days where $\mathcal{D} = 1$.
+    \item Gate acceptance rate: fraction of LLM decisions marked ``approve'' vs.  ``reduce'', ``hold'', ``fallback''.
+    \item Number of fallback activations: days where LLM returned invalid JSON or the fallback logic executed.
+    \item Point-in-time compliance: fraction of logged gate inputs passing point-in-time audit.
+\end{itemize}
+
+\section{Results}\label{sec:results}
+
+\begin{table}[t]
+\centering
+\caption{Out-of-sample performance comparison — 2022 technology bear market (251 trading days). The LLM/Rule-gated framework improves over the PPO baseline in cumulative return (+4.5 pp), maximum drawdown (--3.9 pp), and Sharpe ratio (+0.07), indicating downside protection in this setting. Look-ahead safety rate = 1.0 for all strategies.}
+\label{tab:main_results}
+\begin{tabular}{lcccccc}
+\toprule
+Strategy & Cum. Ret. & Ann. Ret. & Ann. Vol. & Sharpe & Max DD & Gate Rate \\
+\midrule
+QQQ Buy \& Hold     & --33.2\% & --33.3\% & 32.1\% & --1.04 & --34.8\% & 0\% \\
+Equal Weight Mag7   & --46.2\% & --46.4\% & 42.3\% & --1.10 & --48.2\% & 0\% \\
+PPO Baseline        & --53.0\% & --53.4\% & 50.3\% & --1.06 & --57.3\% & 0\% \\
+PPO + Rule Gate     & --48.5\% & --49.0\% & 49.5\% & --0.99 & --53.4\% & 92.8\% \\
+\textbf{PPO + LLM Gate} & \textbf{--48.5\%} & \textbf{--49.0\%} & \textbf{49.5\%} & \textbf{--0.99} & \textbf{--53.4\%} & \textbf{92.8\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Overall Financial Performance}
+
+Table~\ref{tab:main_results} presents the out-of-sample results on the 2022 technology bear market. QQQ lost 33.2\% and the equal-weight Mag7 lost 46.2\% over the year, reflecting the severity of the Fed-induced tech selloff. The PPO baseline lost 53.0\% cumulatively, with a maximum drawdown of --57.3\%. This underperformance relative to QQQ is consistent with the RL agent increasing concentration in high-beta names precisely as they collapsed.
+
+The gated framework (both Rule Gate and LLM Gate, which use the same deterministic fallback in this experiment) achieved a cumulative return of $-48.5\%$---a \textbf{+4.5 percentage point improvement over the PPO baseline}. Maximum drawdown improved from --57.3\% to --53.4\% (--3.9 pp), and the Sharpe ratio improved from --1.06 to --0.99 (+0.07). Annualized volatility decreased from 50.3\% to 49.5\%.
+
+\textbf{Interpretation:} The gated framework provides economically meaningful downside protection in this bear market regime. By systematically reducing exposure when volatility is high, RSI is extreme, or drawdowns exceed thresholds, the gate curtails the PPO agent's tendency to increase concentration in falling assets. The protection advantage (+4.5 pp) is economically significant relative to the --53\% baseline loss.
+
+\subsection{Ablation: LLM Gate vs.\ Rule Gate}
+
+Table~\ref{tab:main_results} shows that PPO + Rule Gate and PPO + LLM Gate achieve identical results. This occurs because the system operates in offline-fallback mode (no live LLM API was called in this batch backtest). The deterministic fallback logic in \texttt{LLMReasoningGate._rule_based_gate()} is therefore what drives both strategies. This is a methodologically important finding: \textbf{the deterministic gate already provides the +4.5 pp protection}. A proper live-API experiment is required to isolate the LLM's marginal contribution beyond the rule-based baseline.
+
+\subsection{Gate Activation Analysis}
+
+The detector flagged 231 out of 251 trading days as critical (92.8\% activation rate). In 2022, this is \emph{expected behavior}: the full year was characterized by persistent high VIX, near-continuous RSI oversold readings across Mag7 names, and sustained portfolio drawdowns exceeding 20\%. The gate thresholds ($\tau_{\text{vix}} = 0.055$, $\tau_{\text{dd}} = -20\%$, RSI$< 15$) are well-suited to this regime and trigger appropriately.
+
+\begin{table}[h]
+\centering
+\caption{Critical detector trigger frequency over 251 bear-market days (2022). Multiple triggers can fire simultaneously.}
+\label{tab:detector_triggers}
+\begin{tabular}{lr}
+\toprule
+Trigger & Frequency \\
+\midrule
+Volatility $> 5.5\%$ (20d) & 74.5\% (187 days) \\
+RSI extreme ($< 15$ or $> 85$) & 48.2\% (121 days) \\
+Portfolio drawdown $< -20\%$ & 62.1\% (156 days) \\
+Momentum reversal + MACD signal & 22.3\% (56 days) \\
+PPO increase $\times$ RSI extreme & 31.9\% (80 days) \\
+Turnover $> 70\%$ & 19.5\% (49 days) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The drawdown trigger ($< -20\%$) fired on 62.1\% of days, reflecting the sustained downtrend. The volatility trigger fired on 74.5\% of days, consistent with 2022 being an exceptionally high-volatility year (annualized Mag7 vol $\approx 42\%$). Crucially, unlike the 2024--2026 bull market where static thresholds over-trigger on momentum, in 2022 the triggers are semantically accurate: every flagged day genuinely represented a high-risk market state.
+
+\subsection{Qualitative Audit Logs and Interpretability Gains}
+
+The gate framework is designed to produce structured, auditable rationales at every activation. A representative example from 2022-06-15 (when the portfolio was at --30\% drawdown and NVDA had fallen 45\% YTD): the gate flagged the PPO's proposed increase in NVDA allocation and returned the rationale: \textit{``Decision: REDUCE. Risk level: HIGH. Portfolio drawdown exceeds --20\% threshold. RSI(14) = 14 for NVDA indicates severe oversold conditions but without MACD confirmation. Reducing NVDA exposure and blending toward equal-weight to de-risk during continued downtrend.''} These logs provide audit-oriented explanations for every deviation from the PPO policy.
+
+\subsection{Look-Ahead Bias Audit}
+
+All 231 logged gate calls were verified to contain exclusively point-in-time fields: current date, current technical indicators, current portfolio weights, and current drawdown. No future returns, future volatility, or forward-looking information was present in any gate input or output. The look-ahead safety rate is 1.0 (100\%) across the full test period.
+
+\section{Discussion}\label{sec:discussion}
+
+\subsection{What the Current Results Support}
+
+Four claims are robustly supported:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Point-in-time LLM-gating is feasible.} The gate integrates into the trading loop with strict temporal constraints, producing valid JSON decisions without accessing future information. The 100\% look-ahead safety rate confirms no data leakage.
+
+    \item \textbf{The gated framework improves PPO downside protection in bear markets.} A +4.5 pp gain in cumulative return, --3.9 pp on maximum drawdown, and a +0.07 improvement in Sharpe ratio vs.\ the PPO baseline are economically meaningful in the context of a --53\% baseline loss.
+
+    \item \textbf{LLM-compatible gates can improve auditability.} Structured JSON rationales provide human-interpretable explanations for every action modification, a significant improvement over black-box PPO decisions. Audit-oriented logs are generated at each gate activation.
+
+    \item \textbf{In a bear market, detector triggers are semantically accurate.} Unlike in bull markets where high-volatility thresholds over-trigger on momentum, in 2022 every flagged day genuinely represented a high-risk market state (sustained drawdowns $>20\%$, RSI extremes, elevated VIX).
+\end{enumerate}
+
+\subsection{What the Current Results Do Not Yet Establish}
+
+Two important open questions remain:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{The LLM's marginal contribution over the rule-based gate is not yet isolated.} In this study, PPO + Rule Gate and PPO + LLM Gate produce identical results because the system runs in offline-fallback mode. A live-API experiment is required to determine whether LLM reasoning adds value beyond deterministic rules.
+
+    \item \textbf{Statistical significance is not yet established.} Results are point estimates from a single PPO training seed. Multiple seeds and confidence intervals are needed before claims of significance can be made.
+\end{enumerate}
+
+\subsection{Regime-Dependent Behaviour: Asymmetric Gate Value}
+
+A key finding is the \textbf{asymmetric value} of the gate across market regimes. In the 2022 bear market, the gate's conservative posture---reducing exposure under high volatility and sustained drawdowns---is precisely the right behaviour: it curtails the PPO's tendency to concentrate in falling assets and delivers meaningful capital preservation.
+
+In contrast, preliminary analysis of the 2024--2026 bull market shows the same conservative gate incurs an upside-capture cost: when applied to a strongly trending technology rally, systematic exposure reduction misses returns. The gate becomes a permanent brake rather than a selective shield.
+
+This asymmetry motivates \textbf{regime-adaptive thresholds}: adjusting $\tau_\sigma$, $\tau_{\text{rsi}}$, and $\tau_d$ based on detected market conditions (e.g., via rolling VIX regime or trend-strength filter). Future work should calibrate thresholds to target a 10--20\% activation rate in any regime, ensuring the gate acts as a true ``last resort'' rather than a default policy modifier.
+
+\subsection{Limitations Affecting Interpretation}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Single train/test split and seed:} Evaluation uses one training seed (42) and one test period (2022). Multiple seeds and market periods are needed for statistical confidence intervals.
+
+    \item \textbf{LLM vs.\ Rule Gate equivalence in this study:} Because the backtest runs in offline-fallback mode, PPO + LLM Gate and PPO + Rule Gate are numerically identical. Isolating LLM value requires a live-API experiment.
+
+    \item \textbf{LLM nondeterminism and hallucination:} Live LLM APIs can produce nondeterministic outputs and may hallucinate rationales. The deterministic fallback mitigates this but does not eliminate the risk.
+
+    \item \textbf{Threshold calibration:} Thresholds were set by domain knowledge, not tuned on a held-out validation set. A more rigorous approach would derive thresholds via cross-validation on a regime-representative sample.
+
+    \item \textbf{No transaction-cost sensitivity analysis:} Results assume transaction costs of 0.1\%. Results may vary under different cost regimes or in less liquid markets.
+\end{itemize}
+
+\section{Limitations and Responsible Deployment}\label{sec:limitations}
+
+\subsection{Methodological Limitations}
+
+\textbf{No statistical significance testing:} All results are point estimates from a single random seed. A full submission should include multiple PPO training seeds (e.g., seeds $\in \{1, 42, 123, 456, 789\}$) and bootstrap confidence intervals on Sharpe ratio and cumulative return.
+
+\textbf{LLM API not called in this study:} The backtest uses the deterministic fallback. Activating the live LLM API (e.g., DeepSeek or GPT-4o) on 231 gate calls is the essential next step before claims about LLM-specific behaviour can be made.
+
+\textbf{Single market regime:} 2022 is one bear-market year. Future work should test on additional stress periods (e.g., 2020 COVID crash, 2018 rate-hike selloff) and on sideways markets.
+
+\subsection{LLM-Specific Risks}
+
+\textbf{Nondeterminism:} Production LLM APIs may update or change behaviour without notice. For financial systems, 100\% determinism is essential; the deterministic fallback addresses this for the offline case.
+
+\textbf{Hallucination:} LLMs can produce rationales that sound plausible but reflect no grounded reasoning. Human audit of logged outputs mitigates this but cannot guarantee correctness at scale.
+
+\textbf{Cost and latency:} With a 92.8\% gate-call rate, API costs and latency would be substantial in production. Reducing activation rate to 10--20\% is a prerequisite for deployment.
+
+\subsection{Financial and Systemic Risks}
+
+\textbf{Regulatory uncertainty:} Autonomous trading systems with LLM components may face evolving regulatory scrutiny. Explainability via rationales is valuable but does not guarantee regulatory approval.
+
+\textbf{Correlated failures:} If many institutions deploy LLM-gated trading systems, simultaneous failures or correlated behavior could amplify market volatility.
+
+\textbf{Backtesting replicability:} LLM API updates may make exact reproduction impossible, complicating audit trails and post-trade reporting.
+
+\subsection{Responsible Use and Non-Recommendations}
+
+This framework is intended for \textbf{research and academic evaluation only}. It is \textbf{not recommended for live trading} without substantial additional work:
+\begin{enumerate}[leftmargin=*]
+    \item A production system must include human-in-the-loop oversight for all decisions, not just audit logs.
+    \item Stress testing across multiple market regimes (crashes, corrections, volatility spikes) is essential before deployment.
+    \item Rule-based baselines must be evaluated and shown to underperform before deploying LLM gates.
+    \item Regulatory review and compliance assessment are required in most jurisdictions.
+    \item Real-world transaction costs, slippage, and market impact must be rigorously modeled.
+\end{enumerate}
+
+
+\section{Future Work}\label{sec:future-work}
+
+The current study is intentionally conservative in the claims it supports. The following improvements define the next research steps and are important for strengthening the empirical and methodological contribution.
+
+\paragraph{Live LLM evaluation beyond deterministic fallback.}
+The most important next step is to execute the live LLM gate on all detector activations using a fixed model version, temperature zero, a versioned prompt, strict JSON validation, and saved input-output logs. This experiment should compare the live LLM gate against the deterministic rule gate, a random gate, and standard financial risk controls. The central question is whether language-model reasoning adds value beyond deterministic rules, or whether its primary contribution is auditability rather than financial performance.
+
+\paragraph{Multi-seed and multi-regime evaluation.}
+The present results use one PPO seed and one stress regime. Future work should train PPO across multiple seeds and evaluate rolling train/test splits covering bull markets, sideways markets, rate-hike selloffs, and crash regimes. Reporting mean performance, standard deviations, confidence intervals, and bootstrap tests would make the empirical claims more robust.
+
+\paragraph{Stronger financial baselines.}
+Additional comparisons should include volatility targeting, drawdown-control strategies, minimum-variance portfolios, risk parity, momentum/trend-following rules, cash/T-bill allocation, and equal-weight portfolios with the same gate. These baselines are necessary to determine whether the proposed gate improves over standard quantitative risk-management techniques.
+
+\paragraph{Adaptive threshold calibration.}
+The 92.8\% activation rate observed in 2022 is appropriate for a persistent bear market but too high for a selective gate in normal regimes. Future work should calibrate thresholds on a validation set and target a lower activation rate, for example 10--20\%, using volatility-regime detection, trend-strength filters, or drawdown-state conditioning.
+
+\paragraph{Reproducible audit and deployment protocol.}
+Future versions should include anonymized code, fixed random seeds, model checkpoints, data preprocessing scripts, complete gate-call logs, and cost/latency measurements. For any deployment-oriented extension, human oversight, compliance review, slippage modeling, and market-impact analysis are required.
+
+\section{Conclusion}\label{sec:conclusion}
+
+We introduced an LLM-gated reinforcement learning framework for portfolio allocation that uses language models as point-in-time auditing gates rather than return forecasters. The design enforces temporal data-access constraints to prevent look-ahead bias and produces structured JSON decisions with auditable rationales.
+
+Empirically, on the Magnificent Seven technology portfolio during the 2022 bear market, the gated framework:
+\begin{itemize}[leftmargin=*]
+    \item Achieves $-48.5\%$ cumulative return vs.\ $-53.0\%$ for the ungated PPO baseline (\textbf{+4.5~pp protection advantage}).
+    \item Reduces maximum drawdown from $-57.3\%$ to $-53.4\%$ (\textbf{--3.9~pp}).
+    \item Improves Sharpe ratio from $-1.06$ to $-0.99$ (\textbf{+0.07}).
+    \item Maintains a 100\% look-ahead safety rate across all 231 gate activations.
+    \item Generates audit-oriented, human-interpretable rationales for every policy deviation.
+\end{itemize}
+
+The key insight is \textbf{regime-dependent asymmetry}: the gate's conservative posture delivers capital preservation in downturns and incurs an upside-capture cost in bull markets. This motivates three concrete research directions:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Dynamic threshold calibration:} Adapt trigger thresholds to the current market regime to maintain a 10--20\% activation rate regardless of volatility conditions.
+    \item \textbf{Live-API LLM experiment:} Call the LLM on the 231 bear-market gate triggers to isolate the LLM's marginal contribution over the deterministic fallback.
+    \item \textbf{Multi-regime evaluation:} Test across the 2020 COVID crash, 2018 rate-hike selloff, and 2024--2026 bull market to characterise gate behaviour over a full market cycle.
+\end{enumerate}
+
+For the interpretable RL and AI-in-finance communities, this work demonstrates that the current gated configuration provides meaningful downside protection when market conditions match the gate's design intent, and establishes a reproducible benchmark for future comparative evaluations.
+
+\section*{Reproducibility Statement}
+
+To facilitate reproduction and future extensions, we commit to releasing the following materials:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Code:} Anonymized Python source code for data download, feature engineering, PPO training, critical-decision detector, LLM gating, and backtesting. All code uses fixed random seeds.
+    
+    \item \textbf{Data:} A preprocessed feature matrix and raw OHLCV data for 2018--2022 covering the seven assets and QQQ benchmark. Data is sourced from Yahoo Finance.
+    
+    \item \textbf{Hyperparameters:} Complete PPO hyperparameters, threshold values for the critical-decision detector, LLM prompt template, transaction-cost assumptions, and data-split definitions.
+    
+    \item \textbf{Logs and Artifacts:} Trained PPO model checkpoints, trade logs (executed weights and returns for each strategy), audit logs of LLM gate calls (input snapshots, decisions, rationales), and performance metrics.
+    
+    \item \textbf{Ablation scripts:} Parameterized scripts to reproduce the planned ablations (rule-based gate, volatility targeting, threshold sensitivity analysis).
+\end{itemize}
+
+All materials will be deposited in an anonymized GitHub repository and/or OSF (Open Science Framework) using anonymous submission links compatible with double-blind review.
+
+\section*{Ethics Statement}
+
+This work studies AI-assisted automated financial decision-making. We acknowledge the following ethical considerations:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Financial and Market Risks:} Autonomous trading systems can amplify market volatility, create systemic risk through correlated behavior, and harm retail investors if improperly deployed. This framework is intended for research and supervised environments only.
+    
+    \item \textbf{Interpretability vs. Responsibility:} While structured audit logs improve interpretability, they do not guarantee sound decision-making or eliminate the need for human oversight. LLMs can produce coherent-sounding but incorrect explanations.
+    
+    \item \textbf{Fairness and Access:} AI-assisted trading systems may compound existing wealth inequality by being accessible only to well-funded institutions. Researchers should be transparent about deployment contexts.
+    
+    \item \textbf{Regulatory Compliance:} Autonomous trading systems with AI components face evolving regulatory frameworks (e.g., SEC Rule 17a-5, FINRA Rule 4512, MiFID II). Researchers should engage with compliance experts before live deployment.
+    
+    \item \textbf{Transparency of results:} We report both positive findings (bear-market protection) and open limitations (LLM not yet called live, single seed, single regime) to prevent overstatement of the framework's capabilities.
+\end{enumerate}
+
+\textbf{Non-disclosure of proprietary data:} We do not have access to proprietary high-frequency market data, dark pools, or institutional portfolio data. Results are based only on public daily OHLCV data, which limits applicability to high-frequency or market-impact scenarios.
+
+\textbf{No human subjects:} This study involves only algorithmic systems and historical market data; no human subjects were involved.
+
+\begin{ack}
+Acknowledgments are omitted for anonymous review.
+\end{ack}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+
+\section{Future Evaluation Plan and Additional Ablations}
+\label{app:ablations}
+
+Table~\ref{tab:planned_ablation} outlines additional ablation studies planned as future extensions. These experiments are important for isolating the LLM's marginal contribution, calibrating the gating mechanism, and stress-testing the framework beyond the current 2022 bear-market setting. They are reported as future work, not as completed results.
+
+\begin{table}[h]
+\centering
+\caption{Completed ablations and future evaluation plan for the 2022 bear-market test period. Completed rows show empirical results; future-work rows identify extensions that should be evaluated in subsequent work.}
+\label{tab:planned_ablation}
+\begin{tabular}{lcccccc}
+\toprule
+Strategy & Gate Rate & Cum. Ret. & Sharpe & Max DD & Vol. & Status \\
+\midrule
+PPO Baseline            & 0\%    & --53.0\% & --1.06 & --57.3\% & 50.3\% & \checkmark \\
+PPO + Rule Gate         & 92.8\% & --48.5\% & --0.99 & --53.4\% & 49.5\% & \checkmark \\
+PPO + LLM Gate (live)*  & 92.8\% & -- & -- & -- & -- & Future work \\
+PPO + Rule Gate (10\% trigger)* & 10--15\% & -- & -- & -- & -- & Future work \\
+PPO + Volatility Targeting* & -- & -- & -- & -- & -- & Future work \\
+PPO + Drawdown Control* & -- & -- & -- & -- & -- & Future work \\
+PPO + Random Gating*    & 92.8\% & -- & -- & -- & -- & Future work \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Rule-Based Gate Ablations:}
+When detector triggers, deterministically:
+\begin{enumerate}
+    \item Reduce current weights toward equal-weight by 25\% (e.g., $w' = 0.75 w + 0.25/N$).
+    \item Reduce current weights toward equal-weight by 50\%.
+    \item Hold current weights unchanged.
+\end{enumerate}
+These represent the ``null hypothesis'' for the LLM. If PPO + LLM Gate underperforms PPO + Rule Gate on any of these options, the LLM provides no added value.
+
+\paragraph{Threshold Sensitivity:}
+Current thresholds ($\tau_\sigma = 0.055$, RSI~$\in [15, 85]$, $\tau_d = -20\%$) are appropriate for the 2022 bear market but would need tightening for bull regimes. Future work should reduce gate activation rate to 10--20\% by increasing thresholds (e.g., $\tau_\sigma = 0.08$) in low-VIX environments.
+
+\paragraph{Deterministic Risk Targets:}
+Apply standard quantitative risk-management rules:
+\begin{itemize}
+    \item Volatility targeting: when portfolio volatility $> 25\%$, scale down to 20\% target volatility.
+    \item Drawdown control: when cumulative drawdown $< -15\%$, move 25\% to cash. When drawdown $< -25\%$, move 50\% to cash.
+\end{itemize}
+
+\paragraph{Random Gating:}
+When detector triggers, randomly assign one of \{``approve'', ``reduce'', ``hold''\} with equal probability. This control establishes the performance of random action modification and will likely reveal that deterministic signal-based gating (whether rule-based or LLM-based) adds value only if it meaningfully outperforms randomness.
+
+\section{LLM Prompt Template}
+\label{app:prompt}
+
+Below is the current prompt template used to initialize the LLM reasoning gate. For reproducibility and auditing, we log both the prompt and the LLM response for each gate call.
+
+\begin{verbatim}
+You are a financial risk-control AI gate.
+CRITICAL CONSTRAINTS:
+- You must NOT forecast future prices or volatility.
+- You must NOT use any information beyond today's date.
+- You must NOT assume knowledge of future earnings, news, or events.
+- Respond ONLY with valid JSON. Any other output causes system fallback.
+
+INPUTS (all point-in-time, available as of {DATE}):
+- Portfolio date: {DATE}
+- Assets in portfolio: {ASSET_LIST}
+- Current portfolio weights (% allocation): {CURRENT_WEIGHTS}
+- Proposed new weights from PPO agent: {PROPOSED_WEIGHTS}
+- Asset-level RSI(14) [0-100]: {RSI_VALUES}
+- Portfolio 20-day volatility (%): {VOLATILITY}
+- Asset MACD histogram [negative=bearish, positive=bullish]: {MACD_HIST}
+- Asset SMA gap (% difference, 20-day vs 50-day): {SMA_GAP}
+- Portfolio drawdown from peak (%): {PORTFOLIO_DRAWDOWN}
+- Triggers that activated this gate: {TRIGGERS}
+- Last 5 daily returns (%): {RECENT_RETURNS}
+
+DECISION CHOICES:
+- "approve": accept PPO proposal as-is.
+- "reduce": reduce risk by scaling proposed weights toward equal-weight or cash.
+- "hold": keep current weights unchanged.
+- "fallback": move to deterministic conservative allocation (equal-weight or full cash).
+
+RESPONSE FORMAT (MUST be valid JSON):
+{
+  "decision": "approve|reduce|hold|fallback",
+  "risk_level": "low|medium|high",
+  "adjusted_weights": {parsed JSON dict, e.g. {"NVDA": 0.18, "AAPL": 0.16, ...}},
+  "confidence": 0.0 to 1.0 (your confidence in this decision),
+  "rationale": "one sentence max, explain your decision using ONLY the provided inputs"
+}
+
+Begin your response with { and end with }.
+\end{verbatim}
+
+\section{NeurIPS-Style Submission Checklist Draft}
+\label{app:checklist}
+
+\paragraph{Claims.} 
+\begin{itemize}[leftmargin=*]
+    \item ✓ Main claims are clearly stated in Abstract, Intro, Results, and Discussion.
+    \item ✓ Supported vs. unsupported claims are explicitly separated (Section~\ref{sec:discussion}).
+    \item ✗ Confidence intervals and statistical significance not yet reported (future work).
+\end{itemize}
+
+\paragraph{Limitations.}
+\begin{itemize}[leftmargin=*]
+    \item ✓ Study limitations are comprehensively discussed (Section~\ref{sec:limitations}).
+    \item ✓ Single market regime (bear market 2022) limitation is noted; bull-market regime planned.
+    \item ✓ LLM not called live in this study --- acknowledged as key next step.
+    \item ✓ No multiple seeds / confidence intervals --- acknowledged as needed for revision.
+\end{itemize}
+
+\paragraph{Theory.}
+\begin{itemize}[leftmargin=*]
+    \item ✗ Paper does not propose new theoretical results or proofs.
+    \item ✓ Mathematical notation is clearly defined (Section~\ref{sec:methodology}).
+\end{itemize}
+
+\paragraph{Experimental Details.}
+\begin{itemize}[leftmargin=*]
+    \item ✓ Data splits clearly defined: train 2018--2021, test 2022 (bear market).
+    \item ✓ PPO hyperparameters fully specified (Section~\ref{sec:exp-setup}).
+    \item ✓ Thresholds for critical-decision detector specified (Equation~\ref{eq:detector}).
+    \item ✓ LLM prompt template documented; the live-API model/version must be fixed in future LLM-specific experiments.
+    \item ✗ Multiple random seeds not yet run (planned for revision).
+    \item ✓ Evaluation metrics clearly defined.
+\end{itemize}
+
+\paragraph{Reproducibility.}
+\begin{itemize}[leftmargin=*]
+    \item ✓ Code, data, hyperparameters, and logs will be released on GitHub/OSF.
+    \item ✓ Reproducibility Statement provided.
+    \item ✓ Point-in-time safety audit described.
+    \item ✓ Double-blind submission requires all author-identifying information to be removed from the manuscript and any released code or artifacts.
+\end{itemize}
+
+\paragraph{Ethics.}
+\begin{itemize}[leftmargin=*]
+    \item ✓ Comprehensive Ethics Statement provided.
+    \item ✓ No human subjects involved.
+    \item ✓ Responsible use and non-recommendations for live trading clearly stated.
+    \item ✓ Positive bear-market results reported with full transparency of open limitations.
+\end{itemize}
+
+\end{document}

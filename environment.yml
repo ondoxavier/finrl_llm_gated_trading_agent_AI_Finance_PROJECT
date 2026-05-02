@@ -1,0 +1,21 @@
+name: finrl-deepseek-v2
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - numpy
+  - pandas
+  - matplotlib
+  - scikit-learn
+  - jupyter
+  - pytest
+  - pip:
+      - yfinance>=0.2.40
+      - gymnasium>=0.29
+      - stable-baselines3>=2.3.0
+      - torch>=2.1
+      - python-dotenv>=1.0
+      - openai>=1.30
+      - tqdm>=4.66
+      - pyyaml>=6.0
